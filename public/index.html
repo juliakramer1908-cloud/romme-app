@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#a64e73">
+<title>Rommé ♡</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f9e5eb;color:#64394b;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
+main{max-width:850px;margin:auto;padding:16px}
+h1{text-align:center;font-family:Georgia,serif;font-size:42px;margin:22px 0 4px}
+h2{font-size:20px}
+.subtitle{text-align:center;color:#936779;margin-bottom:28px}
+.panel{background:#fffaf7;border-radius:20px;padding:18px;margin:14px 0;box-shadow:0 4px 18px #a64e7310}
+input,select,button{font:inherit}
+input:not([type=checkbox]),select{width:100%;padding:13px;border:1px solid #ddb4c4;border-radius:12px;background:white;color:#64394b;margin:8px 0}
+button{border:0;border-radius:12px;padding:13px;background:#a64e73;color:white;font-weight:600;cursor:pointer;margin:4px 0}
+button:disabled{opacity:.4;cursor:default}
+.full{width:100%}
+label{display:block;margin:12px 0}
+.cards{display:flex;flex-wrap:wrap;gap:7px;padding:8px 0}
+.card{background:white;border:1px solid #d8a4b8;border-radius:8px;width:48px;height:70px;color:#30232b;display:flex;flex-direction:column;justify-content:space-between;padding:5px;font-size:16px;margin:0;box-shadow:0 2px 4px #0001}
+.card.red{color:#b83259}
+.card.selected{background:#edb4cc;transform:translateY(-5px);border:2px solid #a64e73}
+.suit{font-size:27px;align-self:center}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row button{flex:1}
+.player{padding:10px;border-bottom:1px solid #ecd3de}
+.active{background:#f4d3e1;border-radius:8px}
+.meld{border:1px solid #ead0dc;padding:8px;border-radius:12px;margin:8px 0}
+#error{color:#a52350;text-align:center;white-space:pre-wrap}
+#game{display:none}
+small{color:#936779}
+</style>
+</head>
+<body>
+<main>
+<h1>Rommé ♡</h1>
+<p class="subtitle">Dein Tisch. Deine Regeln.</p>
+<p id="error"></p>
+<div id="home">
+<section class="panel">
+<h2>Dein Spielername</h2>
+<input id="name" maxlength="24" placeholder="Name eingeben">
+<h2>Neues Spiel erstellen</h2>
+<label>Erstauslage in Punkten
+<input id="min" type="number" min="0" max="100" value="40">
+</label>
+<label><input id="allow" type="checkbox" checked> Vom Ablagestapel ziehen erlauben</label>
+<label><input id="drinks" type="checkbox"> Trinkspiel-/Spaßmodus</label>
+<button class="full" onclick="enter('create')">Spiel erstellen ♡</button>
+</section>
+<section class="panel">
+<h2>Spiel beitreten</h2>
+<input id="code" placeholder="Einladungscode">
+<button class="full" onclick="enter('join')">Beitreten</button>
+</section>
+</div>
+<div id="game"></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let session=null,state=null,selected=new Set(),groups=[],busy=false,version=0;
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const rank=v=>({0:'Joker',1:'A',11:'B',12:'D',13:'K'}[v]||v);
+$('code').value=new URLSearchParams(location.search).get('room')||'';
+try{session=JSON.parse(localStorage.getItem('rommeSession'))}catch{}
+if($('code').value&&session?.code!==$('code').value)session=null;
+
+async function api(action,extra={}){
+const res=await fetch('/api',{
+method:'POST',
+headers:{'Content-Type':'application/json'},
+body:JSON.stringify({...session,...extra,action})
+});
+const data=await res.json();
+if(!res.ok||data.error)throw Error(data.error||'Verbindungsfehler');
+return data
+}
+
+async function enter(action){
+if(busy)return;
+busy=true;
+try{
+const name=$('name').value.trim();
+if(!name)throw Error('Bitte gib deinen Namen ein.');
+session=await api(action,{
+name,code:$('code').value.trim().toLowerCase(),
+min:Number($('min').value),
+drinks:$('drinks').checked,
+discard:$('allow').checked
+});
+localStorage.setItem('rommeSession',JSON.stringify(session));
+state=await api('state');
+$('error').textContent='';
+render()
+}catch(e){$('error').textContent=e.message}
+finally{busy=false}
+}
+
+async function act(action,extra={}){
+if(busy)return;
+busy=true;
+version++;
+try{
+state=await api(action,extra);
+selected.clear();
+groups=[];
+$('error').textContent='';
+render()
+}catch(e){$('error').textContent=e.message}
+finally{busy=false}
+}
+
+function leave(){
+version++;
+session=null;
+state=null;
+selected.clear();
+groups=[];
+localStorage.removeItem('rommeSession');
+$('game').style.display='none';
+$('home').style.display='block';
+$('error').textContent=''
+}
+
+async function invite(){
+const url=location.origin+'/?room='+session.code;
+try{
+if(navigator.share)await navigator.share({title:'Rommé ♡',url});
+else{
+await navigator.clipboard.writeText(url);
+alert('Einladungslink kopiert')
+}
+}catch(e){
+if(e.name!=='AbortError')prompt('Einladungslink kopieren:',url)
+}
+}
+
+function toggle(id){
+if(selected.has(id))selected.delete(id);
+else selected.add(id);
+render()
+}
+
+function card(c,interactive=false){
+return '<button class="card '+(['♥','♦'].includes(c.s)?'red ':'')+(selected.has(c.id)?'selected':'')+'" '+(interactive?'onclick="toggle(\''+c.id+'\')"':'disabled')+'><span>'+rank(c.v)+'</span><span class="suit">'+esc(c.s)+'</span></button>'
+}
+
+function addGroup(){
+if(selected.size<3){
+$('error').textContent='Mindestens drei Karten auswählen.';
+return
+}
+groups.push([...selected]);
+selected.clear();
+render()
+}
+
+function lay(){
+const all=[...groups];
+if(selected.size)all.push([...selected]);
+act('meld',{ids:all.flat(),groups:all})
+}
+
+function render(){
+if(!state)return;
+$('home').style.display='none';
+$('game').style.display='block';
+const s=state;
+const mine=s.turn===s.me&&s.status==='play';
+const playable=mine&&s.phase==='play';
+const disabled=ok=>ok?'':'disabled';
+let html='<section class="panel"><small>Privater Spielraum</small><h2>'+esc(s.code)+'</h2><button class="full" onclick="invite()">Einladungslink teilen</button></section>';
+html+='<section class="panel"><h2>Spieler · Runde '+s.round+'</h2>';
+for(const p of s.players){
+html+='<div class="player '+(p.id===s.turn&&s.status==='play'?'active':'')+'">'+esc(p.name)+(p.id===s.me?' (Du)':'')+'<br><small>'+p.count+' Karten · '+p.score+' Minuspunkte</small></div>'
+}
+html+='</section>';
+if(s.status==='lobby'){
+html+='<section class="panel"><h2>Warte auf Mitspieler ♡</h2><p>'+s.players.length+'/6 Spieler</p><p>Erstauslage: '+s.rules.min+' Punkte</p>';
+if(s.host)html+='<button class="full" '+disabled(s.players.length>=2)+' onclick="act(\'start\')">Spiel starten</button>';
+html+='</section>'
+}
+if(s.status==='end'){
+html+='<section class="panel"><h2>'+esc(s.winner)+' gewinnt! ♡</h2><p>'+esc(s.challenge)+'</p>';
+if(s.host)html+='<button class="full" onclick="act(\'start\')">Nächste Runde</button>';
+html+='</section>'
+}
+if(s.status==='play'){
+const turn=s.players.find(p=>p.id===s.turn);
+html+='<section class="panel"><h2>'+(mine?'Du bist am Zug ♡':esc(turn?.name)+' ist am Zug')+'</h2><div class="row"><button '+disabled(mine&&s.phase==='draw')+' onclick="act(\'draw\',{source:\'stock\'})">Karte ziehen ('+s.stock+')</button><button '+disabled(mine&&s.phase==='draw'&&s.rules.discard&&s.discard)+' onclick="act(\'draw\',{source:\'discard\'})">Ablagestapel ziehen</button></div>';
+if(s.discard)html+='<small>Oberste Ablage</small><div class="cards">'+card(s.discard)+'</div>';
+html+='</section><section class="panel"><h2>Ausgelegte Karten</h2>';
+if(!s.table.length)html+='<small>Noch keine Karten ausgelegt</small>';
+s.table.forEach((g,i)=>{
+html+='<div class="meld"><div class="cards">'+g.map(c=>card(c)).join('')+'</div><button '+disabled(playable&&selected.size>0&&!groups.length)+' onclick="act(\'attach\',{index:'+i+',ids:[...selected]})">Hier anlegen</button></div>'
+});
+html+='</section><section class="panel"><h2>Deine Handkarten</h2><small>Tippe auf Karten, um sie auszuwählen.</small><div class="cards">';
+const grouped=new Set(groups.flat());
+const hand=[...s.hand].sort((a,b)=>a.s.localeCompare(b.s)||a.v-b.v);
+html+=hand.filter(c=>!grouped.has(c.id)).map(c=>card(c,true)).join('');
+html+='</div>';
+if(groups.length){
+html+='<p>Vorbereitete Gruppen:</p>';
+groups.forEach(g=>{
+html+='<div class="cards">'+g.map(id=>s.hand.find(c=>c.id===id)).filter(Boolean).map(c=>card(c)).join('')+'</div>'
+})
+}
+html+='<div class="row"><button '+disabled(playable&&selected.size>=3)+' onclick="addGroup()">Gruppe vormerken</button><button '+disabled(playable&&(groups.length||selected.size>=3))+' onclick="lay()">Auslegen</button></div><div class="row"><button '+disabled(playable&&selected.size===1&&!groups.length)+' onclick="act(\'discard\',{ids:[...selected]})">Abwerfen</button><button onclick="selected.clear();groups=[];render()">Auswahl zurücksetzen</button></div></section>'
+}
+html+='<button class="full" onclick="if(confirm(\'Spiel wirklich verlassen?\'))leave()">Spiel verlassen</button>';
+$('game').innerHTML=html
+}
+
+async function refresh(){
+if(!session||busy)return;
+busy=true;
+const v=version;
+try{
+const next=await api('state');
+if(v!==version||!session)return;
+if(!state||state.round!==next.round){
+selected.clear();
+groups=[]
+}
+if(JSON.stringify(next)!==JSON.stringify(state)){
+state=next;
+render()
+}
+}catch(e){
+$('error').textContent=e.message;
+if(e.message==='Zugang ungültig')leave()
+}finally{busy=false}
+}
+setInterval(refresh,1200);
+refresh();
+</script>
+</body>
+</html>
